@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "bobikuv_client",
+  "version": "${version}",
+  "name": "Bobíkův Client",
+  "description": "Red themed client GUI prototype.",
+  "authors": ["Bobík"],
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "cz.bobik.client.BobikClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.18.1",
+    "minecraft": "1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
