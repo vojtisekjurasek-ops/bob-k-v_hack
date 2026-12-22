@@ -31,3 +31,29 @@ processResources {
 tasks.withType(JavaCompile).configureEach {
     options.release = 21
 }
+
+// The uploaded source files currently live in the repository root.
+sourceSets {
+    main {
+        java {
+            srcDirs = ['.']
+            include 'BobikClient.java', 'BobikScreen.java'
+        }
+        resources {
+            srcDirs = ['.']
+            include 'fabric.mod.json'
+        }
+    }
+}
+
+// Reject an empty or incomplete mod JAR.
+tasks.named('remapJar') {
+    doLast {
+        def contents = zipTree(archiveFile.get().asFile)
+        ['fabric.mod.json', 'cz/bobik/client/BobikClient.class', 'cz/bobik/client/BobikScreen.class'].each { entry ->
+            if (contents.matching { include entry }.isEmpty()) {
+                throw new GradleException("Missing mod entry: " + entry)
+            }
+        }
+    }
+}
