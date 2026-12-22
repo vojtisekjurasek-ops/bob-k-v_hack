@@ -7,6 +7,15 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import org.lwjgl.glfw.GLFW;
 import java.util.ArrayDeque;
 import java.util.Set;
+import java.util.HashSet;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.boss.enderdragon.EndCrystal;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -20,14 +29,19 @@ public final class BobikScreen extends Screen {
     private static final int RED = 0xFFFF394D;
     private static final int WHITE = 0xFFF9F2F4;
     private static final int MUTED = 0xFFB6A2A8;
-    private static final int BG = 0xFF141014;
-    private static final int NAV = 0xFF21171C;
-    private static final int CARD = 0xFF291E25;
+    private static int BG = 0xFF141014;
+    private static int NAV = 0xFF21171C;
+    private static int CARD = 0xFF291E25;
     private static final int HOVER = 0xFF382630;
     private static final int ACTIVE = 0xFF57212D;
     private static final Map<String, List<String>> CATEGORIES = new LinkedHashMap<>();
     private static final Map<String, Profile> PROFILES = new LinkedHashMap<>();
-    private static final Set<String> AVAILABLE = Set.of("FPS Counter", "CPS Counter", "Coordinates", "Armor HUD", "Keystrokes", "Sprint HUD", "Toggle Sprint", "Brightness", "Server Info", "Session HUD");
+    private static final Set<String> AVAILABLE = Set.of("FPS Counter", "CPS Counter", "Coordinates", "Armor HUD", "Keystrokes", "Sprint HUD", "Toggle Sprint", "Brightness", "Server Info", "Session HUD", "KillAura", "AutoClicker", "AimAssist", "Crystal Aura", "Chest Locator", "Spawner Locator", "Ore Locator", "Base Finder", "Chunk Notes", "Sus Chunk", "Mob Locator", "Default Red", "Dark Red");
+    private static final Set<String> SOLO_ONLY = Set.of("KillAura", "AutoClicker", "AimAssist", "Crystal Aura", "Chest Locator", "Spawner Locator", "Ore Locator", "Base Finder", "Sus Chunk", "Mob Locator");
+    private static final Set<Long> visited = new HashSet<>();
+    private static Object lastWorld;
+    private static int scanTicks, attackTicks, chests, spawners, ores;
+    private static String chestPos = "-", spawnerPos = "-", orePos = "-", mobInfo = "-";
     private static boolean hudRegistered, lastLeft, lastRight;
     private static final ArrayDeque<Long> leftClicks = new ArrayDeque<>(), rightClicks = new ArrayDeque<>();
     private static Boolean oldSprint;
@@ -35,8 +49,8 @@ public final class BobikScreen extends Screen {
     static {
         CATEGORIES.put("PvP", List.of("KillAura", "AutoClicker", "AimAssist", "Reach", "Velocity", "Crystal Aura", "Anchor Aura"));
         CATEGORIES.put("Donut", List.of("Session HUD", "Player Markers", "Server Info"));
-        CATEGORIES.put("Base Finding", List.of("Base Finder", "Chunk Notes", "Sus Chunk", "Chest ESP", "Spawner ESP"));
-        CATEGORIES.put("Render", List.of("ESP", "Tracers", "Brightness", "Xray Preview", "Freecam Preview"));
+        CATEGORIES.put("Base Finding", List.of("Base Finder", "Chunk Notes", "Sus Chunk", "Chest Locator", "Spawner Locator"));
+        CATEGORIES.put("Render", List.of("Mob Locator", "Tracers", "Brightness", "Ore Locator", "Freecam Preview"));
         CATEGORIES.put("Movement", List.of("Toggle Sprint", "Keystrokes", "Sprint HUD"));
         CATEGORIES.put("Utility", List.of("CPS Counter", "FPS Counter", "Coordinates", "Armor HUD"));
         CATEGORIES.put("Configs", List.of("Default Red", "Dark Red"));
@@ -65,6 +79,7 @@ public final class BobikScreen extends Screen {
         super(Component.literal("Bobíkův Client"));
         if (!hudRegistered) {
             HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("bobikuv_client", "hud"), (g, tick) -> renderHud(g));
+            ClientTickEvents.END_CLIENT_TICK.register(BobikScreen::tickModules);
             hudRegistered = true;
         }
     }
@@ -75,6 +90,7 @@ public final class BobikScreen extends Screen {
         if (!AVAILABLE.contains(name)) return;
         Profile p = PROFILES.get(name);
         if (p.preview == value) return;
+        if (value && SOLO_ONLY.contains(name) && !solo(Minecraft.getInstance())) return;
         Minecraft mc = Minecraft.getInstance();
         if (name.equals("Toggle Sprint")) {
             if (value) {
@@ -94,9 +110,63 @@ public final class BobikScreen extends Screen {
                 oldGamma = null;
             }
         }
+        if (name.equals("Dark Red") || name.equals("Default Red")) {
+            boolean dark = name.equals("Dark Red") && value;
+            BG = dark ? 0xFF0D0A0D : 0xFF141014;
+            NAV = dark ? 0xFF1B1016 : 0xFF21171C;
+            CARD = dark ? 0xFF22121A : 0xFF291E25;
+            PROFILES.get("Dark Red").preview = dark;
+            PROFILES.get("Default Red").preview = !dark;
+            return;
+        }
         p.preview = value;
     }
 
+    private static boolean solo(Minecraft mc) { return mc.getSingleplayerServer() != null && !mc.getSingleplayerServer().isPublished(); }
+    private static String xyz(BlockPos p) { return p.getX() + " " + p.getY() + " " + p.getZ(); }
+    private static void tickModules(Minecraft mc) {
+        if (mc.level != lastWorld) { lastWorld = mc.level; visited.clear(); scanTicks = 0; attackTicks = 0; chestPos = spawnerPos = orePos = mobInfo = "-"; chests = spawners = ores = 0; }
+        if (mc.level == null || mc.player == null) return;
+        if (enabled("Chunk Notes")) { int cx=mc.player.blockPosition().getX()>>4, cz=mc.player.blockPosition().getZ()>>4; visited.add(((long)cx<<32)^(cz&0xFFFFFFFFL)); }
+        if (!solo(mc)) { for (String name : SOLO_ONLY) PROFILES.get(name).preview = false; return; }
+        if (mc.screen != null || mc.gameMode == null || mc.player.isSpectator()) return;
+        Entity nearest=null, crystal=null; double best=9.0, crystalBest=9.0;
+        if (enabled("KillAura") || enabled("AimAssist") || enabled("Crystal Aura") || enabled("Mob Locator")) {
+            double locatorBest=1024.0; mobInfo="None nearby";
+            for (Entity e : mc.level.entitiesForRendering()) {
+                if (!e.isAlive() || e==mc.player) continue;
+                double d=mc.player.distanceToSqr(e);
+                if (e instanceof Monster && d<locatorBest) { locatorBest=d; mobInfo=e.getName().getString()+" "+xyz(e.blockPosition()); }
+                if (e instanceof Monster && d<=best && mc.player.hasLineOfSight(e)) { nearest=e; best=d; }
+                if (e instanceof EndCrystal && d<=crystalBest && mc.player.hasLineOfSight(e)) { crystal=e; crystalBest=d; }
+            }
+        }
+        if (enabled("AimAssist") && nearest!=null) {
+            double dx=nearest.getX()-mc.player.getX(), dz=nearest.getZ()-mc.player.getZ(), dy=nearest.getY()+0.7-mc.player.getEyeY();
+            float yaw=(float)(Math.toDegrees(Math.atan2(dz,dx))-90), pitch=(float)-Math.toDegrees(Math.atan2(dy,Math.hypot(dx,dz)));
+            float turn=net.minecraft.util.Mth.wrapDegrees(yaw-mc.player.getYRot());
+            mc.player.setYRot(mc.player.getYRot()+Math.max(-8F,Math.min(8F,turn)));
+            mc.player.setXRot(mc.player.getXRot()+Math.max(-5F,Math.min(5F,pitch-mc.player.getXRot())));
+        }
+        if (attackTicks>0) attackTicks--;
+        if (attackTicks==0 && mc.player.getAttackStrengthScale(0.5F)>=0.9F) {
+            Entity target=enabled("KillAura")?nearest:null;
+            if (target==null && enabled("AutoClicker") && mc.options.keyAttack.isDown() && mc.hitResult instanceof EntityHitResult hit && hit.getEntity() instanceof Monster) target=hit.getEntity();
+            if (target==null && enabled("Crystal Aura")) target=crystal;
+            if (target!=null) { mc.gameMode.attack(mc.player,target); mc.player.swing(InteractionHand.MAIN_HAND); attackTicks=5; }
+        }
+        if ((enabled("Chest Locator")||enabled("Spawner Locator")||enabled("Ore Locator")||enabled("Base Finder")||enabled("Sus Chunk")) && scanTicks++%20==0) {
+            BlockPos center=mc.player.blockPosition(); int x=center.getX(),y=center.getY(),z=center.getZ();
+            chests=spawners=ores=0; chestPos=spawnerPos=orePos="None within scan";
+            long cd=Long.MAX_VALUE,sd=Long.MAX_VALUE,od=Long.MAX_VALUE;
+            for (BlockPos p : BlockPos.betweenClosed(x-12,y-8,z-12,x+12,y+8,z+12)) {
+                var b=mc.level.getBlockState(p); long dx=p.getX()-x,dy=p.getY()-y,dz=p.getZ()-z,d=dx*dx+dy*dy+dz*dz;
+                if (b.is(Blocks.CHEST)||b.is(Blocks.TRAPPED_CHEST)||b.is(Blocks.BARREL)) { chests++; if (d<cd) { cd=d;chestPos=xyz(p); } }
+                if (b.is(Blocks.SPAWNER)) { spawners++; if (d<sd) { sd=d;spawnerPos=xyz(p); } }
+                if (b.is(Blocks.DIAMOND_ORE)||b.is(Blocks.DEEPSLATE_DIAMOND_ORE)||b.is(Blocks.ANCIENT_DEBRIS)) { ores++; if (d<od) { od=d;orePos=xyz(p); } }
+            }
+        }
+    }
     private static int hudLine(GuiGraphics g, Minecraft mc, int y, String line) {
         int w = mc.font.width(line) + 13;
         rounded(g, 6, y, w, 17, 5, 0xD921171C);
@@ -133,6 +203,15 @@ public final class BobikScreen extends Screen {
         if (enabled("Armor HUD")) y = hudLine(g, mc, y, "Armor: " + mc.player.getArmorValue());
         if (enabled("Sprint HUD")) y = hudLine(g, mc, y, mc.player.isSprinting() ? "Sprinting" : "Not sprinting");
         if (enabled("Server Info")) y = hudLine(g, mc, y, mc.getCurrentServer() == null ? "Singleplayer" : "Server: " + mc.getCurrentServer().name);
+        if (enabled("Chunk Notes")) y=hudLine(g,mc,y,"Visited chunks: "+visited.size());
+        if (solo(mc)) {
+            if (enabled("Chest Locator")) y=hudLine(g,mc,y,"Storage: "+chestPos);
+            if (enabled("Spawner Locator")) y=hudLine(g,mc,y,"Spawner: "+spawnerPos);
+            if (enabled("Ore Locator")) y=hudLine(g,mc,y,"Diamond/debris: "+orePos);
+            if (enabled("Base Finder")) y=hudLine(g,mc,y,"Storage markers: "+chests+" | "+chestPos);
+            if (enabled("Sus Chunk")) y=hudLine(g,mc,y,"Nearby storage density: "+chests);
+            if (enabled("Mob Locator")) y=hudLine(g,mc,y,"Mob: "+mobInfo);
+        }
         if (enabled("Keystrokes")) {
             key(g, mc, 28, y, "W", mc.options.keyUp.isDown());
             key(g, mc, 6, y + 20, "A", mc.options.keyLeft.isDown());
@@ -282,9 +361,10 @@ public final class BobikScreen extends Screen {
             int starX = switchX - 18;
             g.drawString(font, p.favorite ? "★" : "☆", starX + 3, cy + (rh - 9) / 2, p.favorite ? RED : MUTED);
             label(g, name, left, cy + (rh - 9) / 2, starX - left - 5 - (p.showStatus && rw >= 260 ? 28 : 0), WHITE);
-            if (!AVAILABLE.contains(name)) label(g, "N/A", switchX, cy + (rh - 9) / 2, 25, MUTED);
+            if (SOLO_ONLY.contains(name) && !solo(Minecraft.getInstance())) label(g, "Solo", switchX, cy + (rh - 9) / 2, 25, MUTED);
+            else if (!AVAILABLE.contains(name)) label(g, "N/A", switchX, cy + (rh - 9) / 2, 25, MUTED);
             else rounded(g, switchX, cy + (rh - 10) / 2, 23, 10, 5, p.preview ? RED : 0xFF61515A);
-            if (AVAILABLE.contains(name)) rounded(g, switchX + (p.preview ? 14 : 2), cy + (rh - 8) / 2, 7, 7, 4, WHITE);
+            if (AVAILABLE.contains(name) && (!SOLO_ONLY.contains(name) || solo(Minecraft.getInstance()))) rounded(g, switchX + (p.preview ? 14 : 2), cy + (rh - 8) / 2, 7, 7, 4, WHITE);
             rounded(g, rx + rw - 20, cy + 2, 17, rh - 4, 4, hit(mx, my, rx + rw - 20, cy, 20, rh) ? ACTIVE : 0xFF382833);
             g.drawString(font, "...", rx + rw - 16, cy + (rh - 9) / 2, MUTED);
             if (AVAILABLE.contains(name) && p.showStatus && rw >= 260) label(g, p.preview ? "ON" : "OFF", starX - 28, cy + (rh - 9) / 2, 26, MUTED);
@@ -308,7 +388,7 @@ public final class BobikScreen extends Screen {
         settingRow(g, "State label", p.showStatus ? "ON" : "OFF", top + step * 2, mx, my);
         settingRow(g, "Card style", p.compact ? "Compact" : "Icon", top + step * 3, mx, my);
         settingRow(g, "Reset appearance", "Reset", top + step * 4, mx, my);
-        label(g, AVAILABLE.contains(settings) ? "Changes apply immediately" : "Not implemented in this build", rx, y + h - 15, rw, MUTED);
+        label(g, SOLO_ONLY.contains(settings) ? "Private singleplayer only" : AVAILABLE.contains(settings) ? "Changes apply immediately" : "Not implemented in this build", rx, y + h - 15, rw, MUTED);
     }
 
     @Override
