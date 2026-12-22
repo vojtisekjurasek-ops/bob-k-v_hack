@@ -1,6 +1,12 @@
 package cz.bobik.client;
 
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.Minecraft;
+import net.minecraft.resources.Identifier;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import org.lwjgl.glfw.GLFW;
+import java.util.ArrayDeque;
+import java.util.Set;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -21,11 +27,16 @@ public final class BobikScreen extends Screen {
     private static final int ACTIVE = 0xFF57212D;
     private static final Map<String, List<String>> CATEGORIES = new LinkedHashMap<>();
     private static final Map<String, Profile> PROFILES = new LinkedHashMap<>();
+    private static final Set<String> AVAILABLE = Set.of("FPS Counter", "CPS Counter", "Coordinates", "Armor HUD", "Keystrokes", "Sprint HUD", "Toggle Sprint", "Brightness", "Server Info", "Session HUD");
+    private static boolean hudRegistered, lastLeft, lastRight;
+    private static final ArrayDeque<Long> leftClicks = new ArrayDeque<>(), rightClicks = new ArrayDeque<>();
+    private static Boolean oldSprint;
+    private static Double oldGamma;
     static {
         CATEGORIES.put("PvP", List.of("KillAura", "AutoClicker", "AimAssist", "Reach", "Velocity", "Crystal Aura", "Anchor Aura"));
-        CATEGORIES.put("Donut", List.of("Donut HUD", "Player Markers", "Server Info"));
+        CATEGORIES.put("Donut", List.of("Session HUD", "Player Markers", "Server Info"));
         CATEGORIES.put("Base Finding", List.of("Base Finder", "Chunk Notes", "Sus Chunk", "Chest ESP", "Spawner ESP"));
-        CATEGORIES.put("Render", List.of("ESP", "Tracers", "Fullbright", "Xray Preview", "Freecam Preview"));
+        CATEGORIES.put("Render", List.of("ESP", "Tracers", "Brightness", "Xray Preview", "Freecam Preview"));
         CATEGORIES.put("Movement", List.of("Toggle Sprint", "Keystrokes", "Sprint HUD"));
         CATEGORIES.put("Utility", List.of("CPS Counter", "FPS Counter", "Coordinates", "Armor HUD"));
         CATEGORIES.put("Configs", List.of("Default Red", "Dark Red"));
@@ -43,14 +54,92 @@ public final class BobikScreen extends Screen {
         boolean favorite;
     }
 
-    private String selected = "PvP";
+    private String selected = "Utility";
     private String settings;
     private String query = "";
     private int page, navStep;
     private EditBox searchBox;
     private int x, y, w, h, nav, rx, rw, top, step;
 
-    public BobikScreen() { super(Component.literal("Bobíkův Client")); }
+    public BobikScreen() {
+        super(Component.literal("Bobíkův Client"));
+        if (!hudRegistered) {
+            HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("bobikuv_client", "hud"), (g, tick) -> renderHud(g));
+            hudRegistered = true;
+        }
+    }
+
+    private static boolean enabled(String name) { return PROFILES.get(name).preview; }
+
+    private static void setEnabled(String name, boolean value) {
+        if (!AVAILABLE.contains(name)) return;
+        Profile p = PROFILES.get(name);
+        if (p.preview == value) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (name.equals("Toggle Sprint")) {
+            if (value) {
+                oldSprint = mc.options.toggleSprint().get();
+                mc.options.toggleSprint().set(true);
+            } else if (oldSprint != null) {
+                mc.options.toggleSprint().set(oldSprint);
+                oldSprint = null;
+            }
+        }
+        if (name.equals("Brightness")) {
+            if (value) {
+                oldGamma = mc.options.gamma().get();
+                mc.options.gamma().set(1.0);
+            } else if (oldGamma != null) {
+                mc.options.gamma().set(oldGamma);
+                oldGamma = null;
+            }
+        }
+        p.preview = value;
+    }
+
+    private static int hudLine(GuiGraphics g, Minecraft mc, int y, String line) {
+        int w = mc.font.width(line) + 13;
+        rounded(g, 6, y, w, 17, 5, 0xD921171C);
+        rounded(g, 7, y + 3, 2, 11, 1, RED);
+        g.drawString(mc.font, line, 13, y + 5, WHITE);
+        return y + 19;
+    }
+
+    private static void key(GuiGraphics g, Minecraft mc, int x, int y, String name, boolean down) {
+        rounded(g, x, y, 20, 18, 4, down ? RED : 0xD921171C);
+        g.drawCenteredString(mc.font, name, x + 10, y + 5, WHITE);
+    }
+
+    private static void renderHud(GuiGraphics g) {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player == null || mc.level == null || mc.options.hideGui || mc.screen != null) {
+            leftClicks.clear(); rightClicks.clear(); lastLeft = false; lastRight = false;
+            return;
+        }
+        long now = System.nanoTime();
+        long window = mc.getWindow().handle();
+        boolean left = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_LEFT) == GLFW.GLFW_PRESS;
+        boolean right = GLFW.glfwGetMouseButton(window, GLFW.GLFW_MOUSE_BUTTON_RIGHT) == GLFW.GLFW_PRESS;
+        if (left && !lastLeft) leftClicks.addLast(now);
+        if (right && !lastRight) rightClicks.addLast(now);
+        lastLeft = left; lastRight = right;
+        while (!leftClicks.isEmpty() && now - leftClicks.peekFirst() >= 1_000_000_000L) leftClicks.removeFirst();
+        while (!rightClicks.isEmpty() && now - rightClicks.peekFirst() >= 1_000_000_000L) rightClicks.removeFirst();
+        int y = 6;
+        if (enabled("Session HUD")) y = hudLine(g, mc, y, "Bobikuv Client | 1.21.11");
+        if (enabled("FPS Counter")) y = hudLine(g, mc, y, "FPS: " + mc.getFps());
+        if (enabled("CPS Counter")) y = hudLine(g, mc, y, "CPS: " + leftClicks.size() + " L / " + rightClicks.size() + " R");
+        if (enabled("Coordinates")) y = hudLine(g, mc, y, String.format(Locale.ROOT, "XYZ: %.0f %.0f %.0f", mc.player.getX(), mc.player.getY(), mc.player.getZ()));
+        if (enabled("Armor HUD")) y = hudLine(g, mc, y, "Armor: " + mc.player.getArmorValue());
+        if (enabled("Sprint HUD")) y = hudLine(g, mc, y, mc.player.isSprinting() ? "Sprinting" : "Not sprinting");
+        if (enabled("Server Info")) y = hudLine(g, mc, y, mc.getCurrentServer() == null ? "Singleplayer" : "Server: " + mc.getCurrentServer().name);
+        if (enabled("Keystrokes")) {
+            key(g, mc, 28, y, "W", mc.options.keyUp.isDown());
+            key(g, mc, 6, y + 20, "A", mc.options.keyLeft.isDown());
+            key(g, mc, 28, y + 20, "S", mc.options.keyDown.isDown());
+            key(g, mc, 50, y + 20, "D", mc.options.keyRight.isDown());
+        }
+    }
 
     @Override
     protected void init() {
@@ -134,7 +223,7 @@ public final class BobikScreen extends Screen {
             label(g, cat, x + 23, cy + (navStep - 3 - 9) / 2, nav - 21, active ? WHITE : MUTED);
             i++;
         }
-        label(g, "GUI preview", x + 17, y + h - 22, nav - 14, MUTED);
+        label(g, "Live modules", x + 17, y + h - 22, nav - 14, MUTED);
         rounded(g, x + w - 29, y + 11, 17, 17, 6, hit(mx, my, x + w - 29, y + 11, 17, 17) ? ACTIVE : CARD);
         g.drawString(font, "X", x + w - 24, y + 15, WHITE);
         label(g, "Bobíkův Client", rx, y + 16, rw - 25, RED);
@@ -164,7 +253,7 @@ public final class BobikScreen extends Screen {
 
     private void renderFooter(GuiGraphics g, int mx, int my) {
         int total = matchingNames().size();
-        if (total <= 7) { label(g, "Click: preview | ... settings | * favorite", rx, y + h - 15, rw, MUTED); return; }
+        if (total <= 7) { label(g, "Click: toggle | ... settings | * favorite", rx, y + h - 15, rw, MUTED); return; }
         int maxPage = (total - 1) / 7;
         label(g, "Page " + (page + 1) + "/" + (maxPage + 1), rx, y + h - 15, rw - 70, MUTED);
         for (int i = 0; i < 2; i++) {
@@ -193,11 +282,12 @@ public final class BobikScreen extends Screen {
             int starX = switchX - 18;
             g.drawString(font, p.favorite ? "★" : "☆", starX + 3, cy + (rh - 9) / 2, p.favorite ? RED : MUTED);
             label(g, name, left, cy + (rh - 9) / 2, starX - left - 5 - (p.showStatus && rw >= 260 ? 28 : 0), WHITE);
-            rounded(g, switchX, cy + (rh - 10) / 2, 23, 10, 5, p.preview ? RED : 0xFF61515A);
-            rounded(g, switchX + (p.preview ? 14 : 2), cy + (rh - 8) / 2, 7, 7, 4, WHITE);
+            if (!AVAILABLE.contains(name)) label(g, "N/A", switchX, cy + (rh - 9) / 2, 25, MUTED);
+            else rounded(g, switchX, cy + (rh - 10) / 2, 23, 10, 5, p.preview ? RED : 0xFF61515A);
+            if (AVAILABLE.contains(name)) rounded(g, switchX + (p.preview ? 14 : 2), cy + (rh - 8) / 2, 7, 7, 4, WHITE);
             rounded(g, rx + rw - 20, cy + 2, 17, rh - 4, 4, hit(mx, my, rx + rw - 20, cy, 20, rh) ? ACTIVE : 0xFF382833);
             g.drawString(font, "...", rx + rw - 16, cy + (rh - 9) / 2, MUTED);
-            if (p.showStatus && rw >= 260) label(g, p.preview ? "ON" : "OFF", starX - 28, cy + (rh - 9) / 2, 26, MUTED);
+            if (AVAILABLE.contains(name) && p.showStatus && rw >= 260) label(g, p.preview ? "ON" : "OFF", starX - 28, cy + (rh - 9) / 2, 26, MUTED);
         }
     }
 
@@ -213,12 +303,12 @@ public final class BobikScreen extends Screen {
         Profile p = PROFILES.get(settings);
         label(g, "< Back", rx, y + 49, 45, RED);
         label(g, settings, rx + 49, y + 49, rw - 49, WHITE);
-        settingRow(g, "Preview state", p.preview ? "ON" : "OFF", top, mx, my);
+        settingRow(g, "Module state", AVAILABLE.contains(settings) ? (p.preview ? "ON" : "OFF") : "Unavailable", top, mx, my);
         settingRow(g, "Red highlight", p.highlight ? "ON" : "OFF", top + step, mx, my);
         settingRow(g, "State label", p.showStatus ? "ON" : "OFF", top + step * 2, mx, my);
         settingRow(g, "Card style", p.compact ? "Compact" : "Icon", top + step * 3, mx, my);
         settingRow(g, "Reset appearance", "Reset", top + step * 4, mx, my);
-        label(g, "Local visual settings only", rx, y + h - 15, rw, MUTED);
+        label(g, AVAILABLE.contains(settings) ? "Changes apply immediately" : "Not implemented in this build", rx, y + h - 15, rw, MUTED);
     }
 
     @Override
@@ -245,11 +335,11 @@ public final class BobikScreen extends Screen {
             for (int row = 0; row < 5; row++) {
                 if (!hit(mx, my, rx, top + row * step, rw, step - 3)) continue;
                 switch (row) {
-                    case 0 -> p.preview = !p.preview;
+                    case 0 -> setEnabled(settings, !p.preview);
                     case 1 -> p.highlight = !p.highlight;
                     case 2 -> p.showStatus = !p.showStatus;
                     case 3 -> p.compact = !p.compact;
-                    case 4 -> { Profile fresh = new Profile(); fresh.favorite = p.favorite; PROFILES.put(settings, fresh); }
+                    case 4 -> { setEnabled(settings, false); Profile fresh = new Profile(); fresh.favorite = p.favorite; PROFILES.put(settings, fresh); }
                 }
                 return true;
             }
@@ -266,7 +356,7 @@ public final class BobikScreen extends Screen {
                 if (button == 0) {
                     Profile p = PROFILES.get(name);
                     if (mx >= rx + rw - 66 && mx < rx + rw - 48) p.favorite = !p.favorite;
-                    else p.preview = !p.preview;
+                    else setEnabled(name, !p.preview);
                     return true;
                 }
             }
