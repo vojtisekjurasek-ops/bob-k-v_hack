@@ -1,12 +1,14 @@
 package cz.bobik.client;
 
 import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
 
 public final class BobikScreen extends Screen {
     private static final int RED = 0xFFFF394D;
@@ -27,6 +29,7 @@ public final class BobikScreen extends Screen {
         CATEGORIES.put("Movement", List.of("Toggle Sprint", "Keystrokes", "Sprint HUD"));
         CATEGORIES.put("Utility", List.of("CPS Counter", "FPS Counter", "Coordinates", "Armor HUD"));
         CATEGORIES.put("Configs", List.of("Default Red", "Dark Red"));
+        CATEGORIES.put("Favorites", List.of());
         for (List<String> names : CATEGORIES.values()) {
             for (String name : names) PROFILES.put(name, new Profile());
         }
@@ -37,10 +40,14 @@ public final class BobikScreen extends Screen {
         boolean highlight = true;
         boolean showStatus = true;
         boolean compact;
+        boolean favorite;
     }
 
     private String selected = "PvP";
     private String settings;
+    private String query = "";
+    private int page, navStep;
+    private EditBox searchBox;
     private int x, y, w, h, nav, rx, rw, top, step;
 
     public BobikScreen() { super(Component.literal("Bobíkův Client")); }
@@ -56,6 +63,17 @@ public final class BobikScreen extends Screen {
         rw = x + w - 12 - rx;
         top = y + 67;
         step = Math.min(33, (h - 88) / 7);
+        navStep = Math.min(28, (h - 78) / 8);
+        searchBox = null;
+        if (!small()) {
+            searchBox = new EditBox(font, rx + 7, y + 28, rw - 14, 17, Component.literal("Search modules"));
+            searchBox.setBordered(false);
+            searchBox.setMaxLength(40);
+            searchBox.setHint(Component.literal("Search all modules..."));
+            searchBox.setValue(query);
+            searchBox.setResponder(value -> { query = value; page = 0; settings = null; });
+            addRenderableWidget(searchBox);
+        }
     }
 
     private boolean small() { return width < 285 || height < 215; }
@@ -109,29 +127,57 @@ public final class BobikScreen extends Screen {
         label(g, "CLIENT", x + 37, y + 28, nav - 30, RED);
         int i = 0;
         for (String cat : CATEGORIES.keySet()) {
-            int cy = y + 52 + i * step;
+            int cy = y + 52 + i * navStep;
             boolean active = cat.equals(selected);
-            rounded(g, x + 13, cy, nav - 7, step - 3, 5, active ? ACTIVE : (hit(mx, my, x + 13, cy, nav - 7, step - 3) ? HOVER : NAV));
-            if (active) rounded(g, x + 15, cy + 3, 3, step - 9, 2, RED);
-            label(g, cat, x + 23, cy + (step - 3 - 9) / 2, nav - 21, active ? WHITE : MUTED);
+            rounded(g, x + 13, cy, nav - 7, navStep - 3, 5, active ? ACTIVE : (hit(mx, my, x + 13, cy, nav - 7, navStep - 3) ? HOVER : NAV));
+            if (active) rounded(g, x + 15, cy + 3, 3, navStep - 9, 2, RED);
+            label(g, cat, x + 23, cy + (navStep - 3 - 9) / 2, nav - 21, active ? WHITE : MUTED);
             i++;
         }
         label(g, "GUI preview", x + 17, y + h - 22, nav - 14, MUTED);
         rounded(g, x + w - 29, y + 11, 17, 17, 6, hit(mx, my, x + w - 29, y + 11, 17, 17) ? ACTIVE : CARD);
         g.drawString(font, "X", x + w - 24, y + 15, WHITE);
         label(g, "Bobíkův Client", rx, y + 16, rw - 25, RED);
-        label(g, "1.21.11 Fabric", rx, y + 29, rw, MUTED);
+        rounded(g, rx, y + 28, rw, 17, 5, CARD);
         if (settings == null) {
-            label(g, selected, rx, y + 49, rw, WHITE);
+            label(g, query.isBlank() ? selected : "Search results", rx, y + 49, rw, WHITE);
             renderList(g, mx, my);
-            label(g, "Click: preview  |  Right click: settings", rx, y + h - 15, rw, MUTED);
+            renderFooter(g, mx, my);
         } else {
             renderSettings(g, mx, my);
+        }
+        super.render(g, mx, my, delta);
+    }
+
+    private List<String> matchingNames() {
+        if (!query.isBlank()) return PROFILES.keySet().stream().filter(n -> n.toLowerCase(Locale.ROOT).contains(query.trim().toLowerCase(Locale.ROOT))).toList();
+        if (selected.equals("Favorites")) return PROFILES.keySet().stream().filter(n -> PROFILES.get(n).favorite).toList();
+        return CATEGORIES.get(selected);
+    }
+
+    private List<String> visibleNames() {
+        List<String> all = matchingNames();
+        page = Math.max(0, Math.min(page, (all.size() - 1) / 7));
+        int from = page * 7;
+        return all.subList(from, Math.min(from + 7, all.size()));
+    }
+
+    private void renderFooter(GuiGraphics g, int mx, int my) {
+        int total = matchingNames().size();
+        if (total <= 7) { label(g, "Click: preview | ... settings | * favorite", rx, y + h - 15, rw, MUTED); return; }
+        int maxPage = (total - 1) / 7;
+        label(g, "Page " + (page + 1) + "/" + (maxPage + 1), rx, y + h - 15, rw - 70, MUTED);
+        for (int i = 0; i < 2; i++) {
+            int px = rx + rw - 67 + i * 34;
+            boolean enabled = i == 0 ? page > 0 : page < maxPage;
+            rounded(g, px, y + h - 18, 30, 14, 4, enabled ? (hit(mx, my, px, y + h - 18, 30, 14) ? ACTIVE : HOVER) : CARD);
+            label(g, i == 0 ? "Prev" : "Next", px + 3, y + h - 15, 25, enabled ? WHITE : MUTED);
         }
     }
 
     private void renderList(GuiGraphics g, int mx, int my) {
-        List<String> names = CATEGORIES.get(selected);
+        List<String> names = visibleNames();
+        if (names.isEmpty()) label(g, query.isBlank() ? "No favorites yet" : "No matching items", rx + 8, top + 8, rw - 16, MUTED);
         for (int i = 0; i < names.size(); i++) {
             String name = names.get(i);
             Profile p = PROFILES.get(name);
@@ -144,12 +190,14 @@ public final class BobikScreen extends Screen {
             if (!p.compact) rounded(g, rx + 8, cy + (rh - 10) / 2, 10, 10, 4, p.preview ? RED : 0xFF614B55);
             int left = rx + (p.compact ? 9 : 24);
             int switchX = rx + rw - 48;
-            label(g, name, left, cy + (rh - 9) / 2, switchX - left - 5 - (p.showStatus && rw >= 260 ? 28 : 0), WHITE);
+            int starX = switchX - 18;
+            g.drawString(font, p.favorite ? "★" : "☆", starX + 3, cy + (rh - 9) / 2, p.favorite ? RED : MUTED);
+            label(g, name, left, cy + (rh - 9) / 2, starX - left - 5 - (p.showStatus && rw >= 260 ? 28 : 0), WHITE);
             rounded(g, switchX, cy + (rh - 10) / 2, 23, 10, 5, p.preview ? RED : 0xFF61515A);
             rounded(g, switchX + (p.preview ? 14 : 2), cy + (rh - 8) / 2, 7, 7, 4, WHITE);
             rounded(g, rx + rw - 20, cy + 2, 17, rh - 4, 4, hit(mx, my, rx + rw - 20, cy, 20, rh) ? ACTIVE : 0xFF382833);
             g.drawString(font, "...", rx + rw - 16, cy + (rh - 9) / 2, MUTED);
-            if (p.showStatus && rw >= 260) label(g, p.preview ? "ON" : "OFF", switchX - 28, cy + (rh - 9) / 2, 26, MUTED);
+            if (p.showStatus && rw >= 260) label(g, p.preview ? "ON" : "OFF", starX - 28, cy + (rh - 9) / 2, 26, MUTED);
         }
     }
 
@@ -178,11 +226,15 @@ public final class BobikScreen extends Screen {
         if (small()) return false;
         double mx = event.x(), my = event.y();
         int button = event.button();
+        if (button == 0 && searchBox != null && hit(mx, my, rx, y + 28, rw, 17)) return super.mouseClicked(event, doubleClick);
+        if (button == 0) clearFocus();
         if (button == 0 && hit(mx, my, x + w - 29, y + 11, 17, 17)) { onClose(); return true; }
         int i = 0;
         for (String cat : CATEGORIES.keySet()) {
-            if (button == 0 && hit(mx, my, x + 13, y + 52 + i * step, nav - 7, step - 3)) {
-                selected = cat; settings = null; return true;
+            if (button == 0 && hit(mx, my, x + 13, y + 52 + i * navStep, nav - 7, navStep - 3)) {
+                selected = cat; settings = null; page = 0; query = "";
+                if (searchBox != null) searchBox.setValue("");
+                return true;
             }
             i++;
         }
@@ -197,17 +249,26 @@ public final class BobikScreen extends Screen {
                     case 1 -> p.highlight = !p.highlight;
                     case 2 -> p.showStatus = !p.showStatus;
                     case 3 -> p.compact = !p.compact;
-                    case 4 -> PROFILES.put(settings, new Profile());
+                    case 4 -> { Profile fresh = new Profile(); fresh.favorite = p.favorite; PROFILES.put(settings, fresh); }
                 }
                 return true;
             }
         } else {
-            List<String> names = CATEGORIES.get(selected);
+            if (button == 0 && matchingNames().size() > 7) {
+                if (hit(mx, my, rx + rw - 67, y + h - 18, 30, 14)) { page = Math.max(0, page - 1); return true; }
+                if (hit(mx, my, rx + rw - 33, y + h - 18, 30, 14)) { page = Math.min((matchingNames().size() - 1) / 7, page + 1); return true; }
+            }
+            List<String> names = visibleNames();
             for (int row = 0; row < names.size(); row++) {
                 if (!hit(mx, my, rx, top + row * step, rw, step - 3)) continue;
                 String name = names.get(row);
                 if (button == 1 || (button == 0 && mx >= rx + rw - 20)) { settings = name; return true; }
-                if (button == 0) { Profile p = PROFILES.get(name); p.preview = !p.preview; return true; }
+                if (button == 0) {
+                    Profile p = PROFILES.get(name);
+                    if (mx >= rx + rw - 66 && mx < rx + rw - 48) p.favorite = !p.favorite;
+                    else p.preview = !p.preview;
+                    return true;
+                }
             }
         }
         return super.mouseClicked(event, doubleClick);
