@@ -14,7 +14,7 @@ public final class BobikClient implements ClientModInitializer {
             if (client.getWindow() == null) return;
 
             boolean down = GLFW.glfwGetKey(
-                client.getWindow().getWindow(),
+                client.getWindow().handle(),
                 GLFW.GLFW_KEY_RIGHT_SHIFT
             ) == GLFW.GLFW_PRESS;
 
