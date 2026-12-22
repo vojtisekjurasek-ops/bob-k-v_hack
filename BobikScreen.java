@@ -6,6 +6,12 @@ import net.minecraft.resources.Identifier;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import org.lwjgl.glfw.GLFW;
 import java.util.ArrayDeque;
+import java.util.Properties;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.io.IOException;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.input.KeyEvent;
 import java.util.Set;
 import net.minecraft.server.permissions.Permissions;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -51,6 +57,7 @@ public final class BobikScreen extends Screen {
     private static final Map<String, List<String>> CATEGORIES = new LinkedHashMap<>();
     private static final Map<String, Profile> PROFILES = new LinkedHashMap<>();
     private static final Set<String> AVAILABLE = Set.of("FPS Counter", "CPS Counter", "Coordinates", "Armor HUD", "Keystrokes", "Sprint HUD", "Toggle Sprint", "Brightness", "Server Info", "Session HUD", "KillAura", "AutoClicker", "AimAssist", "Crystal Aura", "Chest Locator", "Spawner Locator", "Ore Locator", "Base Finder", "Chunk Notes", "Sus Chunk", "Mob Locator", "Default Red", "Dark Red", "Reach", "Velocity", "Anchor Trigger", "Player Markers", "Tracers", "Spectator Cam");
+    private static final Set<String> HUD_PREFS = Set.of("FPS Counter", "CPS Counter", "Coordinates", "Armor HUD", "Keystrokes", "Sprint HUD", "Server Info", "Session HUD");
     private static volatile boolean reachRequested, velocityRequested, cameraRequested;
     private static final Set<String> HOST_ONLY = Set.of("Reach", "Velocity", "Spectator Cam");
     private static volatile java.util.UUID hostId;
@@ -92,18 +99,22 @@ public final class BobikScreen extends Screen {
         boolean showStatus = true;
         boolean compact;
         boolean favorite;
+        int key = GLFW.GLFW_KEY_UNKNOWN;
+        boolean keyDown;
     }
 
     private String selected = "Utility";
     private String settings;
+    private String bindingModule;
     private String query = "";
     private int page, navStep;
     private EditBox searchBox;
     private int x, y, w, h, nav, rx, rw, top, step;
 
     public BobikScreen() {
-        super(Component.literal("Bobíkův Client"));
+        super(Component.literal("Bobíkův Client V8 — Gift Edition"));
         if (!hudRegistered) {
+            loadPreferences();
             HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("bobikuv_client", "hud"), (g, tick) -> renderHud(g));
             ClientTickEvents.END_CLIENT_TICK.register(BobikScreen::tickModules);
             ServerTickEvents.END_SERVER_TICK.register(BobikScreen::serverModules);
@@ -113,6 +124,102 @@ public final class BobikScreen extends Screen {
     }
 
     private static boolean enabled(String name) { return PROFILES.get(name).preview; }
+
+    private static Path preferencesPath() {
+        return FabricLoader.getInstance().getConfigDir().resolve("bobikuv-client.properties");
+    }
+    private static boolean supportedKey(int key) {
+        return (key >= GLFW.GLFW_KEY_A && key <= GLFW.GLFW_KEY_Z)
+            || (key >= GLFW.GLFW_KEY_0 && key <= GLFW.GLFW_KEY_9)
+            || (key >= GLFW.GLFW_KEY_F6 && key <= GLFW.GLFW_KEY_F10);
+    }
+    private static String keyLabel(int key) {
+        if (key == GLFW.GLFW_KEY_UNKNOWN) return "None";
+        if (key >= GLFW.GLFW_KEY_F6 && key <= GLFW.GLFW_KEY_F10) return "F" + (key - GLFW.GLFW_KEY_F1 + 1);
+        return supportedKey(key) ? Character.toString((char)key) : "None";
+    }
+    private static void applyTheme(boolean dark) {
+        BG = dark ? 0xFF0D0A0D : 0xFF141014;
+        NAV = dark ? 0xFF1B1016 : 0xFF21171C;
+        CARD = dark ? 0xFF22121A : 0xFF291E25;
+        PROFILES.get("Dark Red").preview = dark;
+        PROFILES.get("Default Red").preview = !dark;
+    }
+    private static void loadPreferences() {
+        Path path = preferencesPath();
+        if (!Files.isRegularFile(path)) return;
+        Properties props = new Properties();
+        try (var in = Files.newInputStream(path)) {
+            props.load(in);
+        } catch (IOException | IllegalArgumentException e) {
+            System.err.println("Bobikuv Client: preferences could not be loaded: " + e.getMessage());
+            return;
+        }
+        applyTheme(Boolean.parseBoolean(props.getProperty("dark", "false")));
+        Set<Integer> used = new HashSet<>();
+        for (var entry : PROFILES.entrySet()) {
+            String name = entry.getKey(); Profile p = entry.getValue();
+            p.favorite = Boolean.parseBoolean(props.getProperty(name + ".favorite", "false"));
+            p.highlight = Boolean.parseBoolean(props.getProperty(name + ".highlight", "true"));
+            p.showStatus = Boolean.parseBoolean(props.getProperty(name + ".status", "true"));
+            p.compact = Boolean.parseBoolean(props.getProperty(name + ".compact", "false"));
+            if (HUD_PREFS.contains(name)) {
+                p.preview = Boolean.parseBoolean(props.getProperty(name + ".enabled", "false"));
+                try {
+                    int key = Integer.parseInt(props.getProperty(name + ".key", "-1"));
+                    if (supportedKey(key) && used.add(key)) p.key = key;
+                } catch (NumberFormatException ignored) { }
+            }
+        }
+    }
+    private static void savePreferences() {
+        Properties props = new Properties();
+        props.setProperty("dark", Boolean.toString(enabled("Dark Red")));
+        for (var entry : PROFILES.entrySet()) {
+            String name = entry.getKey(); Profile p = entry.getValue();
+            props.setProperty(name + ".favorite", Boolean.toString(p.favorite));
+            props.setProperty(name + ".highlight", Boolean.toString(p.highlight));
+            props.setProperty(name + ".status", Boolean.toString(p.showStatus));
+            props.setProperty(name + ".compact", Boolean.toString(p.compact));
+            if (HUD_PREFS.contains(name)) {
+                props.setProperty(name + ".enabled", Boolean.toString(p.preview));
+                props.setProperty(name + ".key", Integer.toString(p.key));
+            }
+        }
+        try {
+            Path path = preferencesPath();
+            Files.createDirectories(path.getParent());
+            try (var out = Files.newOutputStream(path)) { props.store(out, "Bobikuv Client V8 preferences"); }
+        } catch (IOException e) {
+            System.err.println("Bobikuv Client: preferences could not be saved: " + e.getMessage());
+        }
+    }
+    private static void tickHudKeys(Minecraft mc) {
+        if (mc.getWindow() == null) return;
+        for (String name : HUD_PREFS) {
+            Profile p = PROFILES.get(name);
+            boolean down = supportedKey(p.key) && GLFW.glfwGetKey(mc.getWindow().handle(), p.key) == GLFW.GLFW_PRESS;
+            if (down && !p.keyDown && mc.screen == null && mc.player != null && mc.level != null) setEnabled(name, !p.preview);
+            p.keyDown = down;
+        }
+    }
+    @Override
+    public boolean keyPressed(KeyEvent event) {
+        if (bindingModule == null) return super.keyPressed(event);
+        int key = event.key();
+        if (key == GLFW.GLFW_KEY_ESCAPE) { bindingModule = null; return true; }
+        if (key != GLFW.GLFW_KEY_DELETE && !supportedKey(key)) return true;
+        Profile chosen = PROFILES.get(bindingModule);
+        if (key == GLFW.GLFW_KEY_DELETE) chosen.key = GLFW.GLFW_KEY_UNKNOWN;
+        else {
+            for (String name : HUD_PREFS) if (PROFILES.get(name).key == key) PROFILES.get(name).key = GLFW.GLFW_KEY_UNKNOWN;
+            chosen.key = key;
+        }
+        chosen.keyDown = true;
+        bindingModule = null;
+        savePreferences();
+        return true;
+    }
 
     private static void setEnabled(String name, boolean value) {
         if (!AVAILABLE.contains(name)) return;
@@ -140,17 +247,15 @@ public final class BobikScreen extends Screen {
         }
         if (name.equals("Dark Red") || name.equals("Default Red")) {
             boolean dark = name.equals("Dark Red") && value;
-            BG = dark ? 0xFF0D0A0D : 0xFF141014;
-            NAV = dark ? 0xFF1B1016 : 0xFF21171C;
-            CARD = dark ? 0xFF22121A : 0xFF291E25;
-            PROFILES.get("Dark Red").preview = dark;
-            PROFILES.get("Default Red").preview = !dark;
+            applyTheme(dark);
+            savePreferences();
             return;
         }
         if (name.equals("Reach")) reachRequested = value;
         if (name.equals("Velocity")) velocityRequested = value;
         if (name.equals("Spectator Cam")) cameraRequested = value;
         p.preview = value;
+        if (HUD_PREFS.contains(name)) savePreferences();
     }
 
     private static void attribute(AttributeInstance attribute, Identifier id, double amount, boolean on) {
@@ -199,6 +304,7 @@ public final class BobikScreen extends Screen {
     }
     private static String xyz(BlockPos p) { return p.getX() + " " + p.getY() + " " + p.getZ(); }
     private static void tickModules(Minecraft mc) {
+        tickHudKeys(mc);
         if (mc.level != lastWorld) { lastWorld = mc.level; visited.clear(); scanTicks = 0; attackTicks = 0; chestPos = spawnerPos = orePos = mobInfo = "-"; chests = spawners = ores = 0; }
         if (mc.level == null || mc.player == null) { hostId=null; reachRequested=false; velocityRequested=false; cameraRequested=false; for (String name : SOLO_ONLY) PROFILES.get(name).preview=false; return; }
         if (enabled("Chunk Notes")) { int cx=mc.player.blockPosition().getX()>>4, cz=mc.player.blockPosition().getZ()>>4; visited.add(((long)cx<<32)^(cz&0xFFFFFFFFL)); }
@@ -297,7 +403,7 @@ public final class BobikScreen extends Screen {
         while (!leftClicks.isEmpty() && now - leftClicks.peekFirst() >= 1_000_000_000L) leftClicks.removeFirst();
         while (!rightClicks.isEmpty() && now - rightClicks.peekFirst() >= 1_000_000_000L) rightClicks.removeFirst();
         int y = 6;
-        if (enabled("Session HUD")) y = hudLine(g, mc, y, "Bobikuv Client | 1.21.11");
+        if (enabled("Session HUD")) y = hudLine(g, mc, y, "Bobikuv V8 | bobo6321");
         if (enabled("FPS Counter")) y = hudLine(g, mc, y, "FPS: " + mc.getFps());
         if (enabled("CPS Counter")) y = hudLine(g, mc, y, "CPS: " + leftClicks.size() + " L / " + rightClicks.size() + " R");
         if (enabled("Coordinates")) y = hudLine(g, mc, y, String.format(Locale.ROOT, "XYZ: %.0f %.0f %.0f", mc.player.getX(), mc.player.getY(), mc.player.getZ()));
@@ -414,10 +520,10 @@ public final class BobikScreen extends Screen {
             label(g, cat, x + 23, cy + (navStep - 3 - 9) / 2, nav - 21, active ? WHITE : MUTED);
             i++;
         }
-        label(g, "Live modules", x + 17, y + h - 22, nav - 14, MUTED);
+        label(g, "For bobo6321", x + 17, y + h - 22, nav - 14, MUTED);
         rounded(g, x + w - 29, y + 11, 17, 17, 6, hit(mx, my, x + w - 29, y + 11, 17, 17) ? ACTIVE : CARD);
         g.drawString(font, "X", x + w - 24, y + 15, WHITE);
-        label(g, "Bobíkův Client", rx, y + 16, rw - 25, RED);
+        label(g, "V8 · Gift Edition", rx, y + 16, rw - 25, RED);
         rounded(g, rx, y + 28, rw, 17, 5, CARD);
         if (settings == null) {
             label(g, query.isBlank() ? selected : "Search results", rx, y + 49, rw, WHITE);
@@ -500,6 +606,8 @@ public final class BobikScreen extends Screen {
         settingRow(g, "State label", p.showStatus ? "ON" : "OFF", top + step * 2, mx, my);
         settingRow(g, "Card style", p.compact ? "Compact" : "Icon", top + step * 3, mx, my);
         settingRow(g, "Reset appearance", "Reset", top + step * 4, mx, my);
+        if (HUD_PREFS.contains(settings)) settingRow(g, "HUD keybind", settings.equals(bindingModule) ? "Press key" : keyLabel(p.key), top + step * 5, mx, my);
+        if (settings.equals(bindingModule)) { label(g, "A-Z, 0-9, F6-F10 | Del clears | Esc cancels", rx, y + h - 15, rw, MUTED); return; }
         label(g, HOST_ONLY.contains(settings) ? "Own world / LAN host only" : SOLO_ONLY.contains(settings) ? "Own world, server owner, or 2b2t" : AVAILABLE.contains(settings) ? "Changes apply immediately" : "Not implemented in this build", rx, y + h - 15, rw, MUTED);
     }
 
@@ -508,6 +616,7 @@ public final class BobikScreen extends Screen {
         if (small()) return false;
         double mx = event.x(), my = event.y();
         int button = event.button();
+        if (button == 0) bindingModule = null;
         if (button == 0 && searchBox != null && hit(mx, my, rx, y + 28, rw, 17)) return super.mouseClicked(event, doubleClick);
         if (button == 0) clearFocus();
         if (button == 0 && hit(mx, my, x + w - 29, y + 11, 17, 17)) { onClose(); return true; }
@@ -524,15 +633,17 @@ public final class BobikScreen extends Screen {
             if (button != 0) return false;
             if (hit(mx, my, rx, y + 45, 49, 17)) { settings = null; return true; }
             Profile p = PROFILES.get(settings);
-            for (int row = 0; row < 5; row++) {
+            for (int row = 0; row < (HUD_PREFS.contains(settings) ? 6 : 5); row++) {
                 if (!hit(mx, my, rx, top + row * step, rw, step - 3)) continue;
                 switch (row) {
                     case 0 -> setEnabled(settings, !p.preview);
                     case 1 -> p.highlight = !p.highlight;
                     case 2 -> p.showStatus = !p.showStatus;
                     case 3 -> p.compact = !p.compact;
-                    case 4 -> { setEnabled(settings, false); Profile fresh = new Profile(); fresh.favorite = p.favorite; PROFILES.put(settings, fresh); }
+                    case 4 -> { p.highlight = true; p.showStatus = true; p.compact = false; }
+                    case 5 -> bindingModule = settings;
                 }
+                if (row >= 1 && row <= 4) savePreferences();
                 return true;
             }
         } else {
@@ -547,7 +658,7 @@ public final class BobikScreen extends Screen {
                 if (button == 1 || (button == 0 && mx >= rx + rw - 20)) { settings = name; return true; }
                 if (button == 0) {
                     Profile p = PROFILES.get(name);
-                    if (mx >= rx + rw - 66 && mx < rx + rw - 48) p.favorite = !p.favorite;
+                    if (mx >= rx + rw - 66 && mx < rx + rw - 48) { p.favorite = !p.favorite; savePreferences(); }
                     else setEnabled(name, !p.preview);
                     return true;
                 }
