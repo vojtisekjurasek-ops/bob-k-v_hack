@@ -7,6 +7,19 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import org.lwjgl.glfw.GLFW;
 import java.util.ArrayDeque;
 import java.util.Set;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import net.minecraft.client.server.IntegratedServer;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.GameType;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.block.RespawnAnchorBlock;
+import net.minecraft.world.phys.BlockHitResult;
 import java.util.HashSet;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.core.BlockPos;
@@ -36,8 +49,17 @@ public final class BobikScreen extends Screen {
     private static final int ACTIVE = 0xFF57212D;
     private static final Map<String, List<String>> CATEGORIES = new LinkedHashMap<>();
     private static final Map<String, Profile> PROFILES = new LinkedHashMap<>();
-    private static final Set<String> AVAILABLE = Set.of("FPS Counter", "CPS Counter", "Coordinates", "Armor HUD", "Keystrokes", "Sprint HUD", "Toggle Sprint", "Brightness", "Server Info", "Session HUD", "KillAura", "AutoClicker", "AimAssist", "Crystal Aura", "Chest Locator", "Spawner Locator", "Ore Locator", "Base Finder", "Chunk Notes", "Sus Chunk", "Mob Locator", "Default Red", "Dark Red");
-    private static final Set<String> SOLO_ONLY = Set.of("KillAura", "AutoClicker", "AimAssist", "Crystal Aura", "Chest Locator", "Spawner Locator", "Ore Locator", "Base Finder", "Sus Chunk", "Mob Locator");
+    private static final Set<String> AVAILABLE = Set.of("FPS Counter", "CPS Counter", "Coordinates", "Armor HUD", "Keystrokes", "Sprint HUD", "Toggle Sprint", "Brightness", "Server Info", "Session HUD", "KillAura", "AutoClicker", "AimAssist", "Crystal Aura", "Chest Locator", "Spawner Locator", "Ore Locator", "Base Finder", "Chunk Notes", "Sus Chunk", "Mob Locator", "Default Red", "Dark Red", "Reach", "Velocity", "Anchor Trigger", "Player Markers", "Tracers", "Spectator Cam");
+    private static volatile boolean reachRequested, velocityRequested, cameraRequested;
+    private static final Identifier REACH_ID = Identifier.fromNamespaceAndPath("bobikuv_client", "reach");
+    private static final Identifier VELOCITY_ID = Identifier.fromNamespaceAndPath("bobikuv_client", "velocity");
+    private static ServerPlayer cameraPlayer;
+    private static ServerLevel cameraLevel;
+    private static GameType cameraMode;
+    private static double cameraX, cameraY, cameraZ;
+    private static float cameraYaw, cameraPitch;
+    private static int anchorCooldown;
+    private static final Set<String> SOLO_ONLY = Set.of("KillAura", "AutoClicker", "AimAssist", "Crystal Aura", "Chest Locator", "Spawner Locator", "Ore Locator", "Base Finder", "Sus Chunk", "Mob Locator", "Reach", "Velocity", "Anchor Trigger", "Spectator Cam");
     private static final Set<Long> visited = new HashSet<>();
     private static Object lastWorld;
     private static int scanTicks, attackTicks, chests, spawners, ores;
@@ -47,10 +69,10 @@ public final class BobikScreen extends Screen {
     private static Boolean oldSprint;
     private static Double oldGamma;
     static {
-        CATEGORIES.put("PvP", List.of("KillAura", "AutoClicker", "AimAssist", "Reach", "Velocity", "Crystal Aura", "Anchor Aura"));
+        CATEGORIES.put("PvP", List.of("KillAura", "AutoClicker", "AimAssist", "Reach", "Velocity", "Crystal Aura", "Anchor Trigger"));
         CATEGORIES.put("Donut", List.of("Session HUD", "Player Markers", "Server Info"));
         CATEGORIES.put("Base Finding", List.of("Base Finder", "Chunk Notes", "Sus Chunk", "Chest Locator", "Spawner Locator"));
-        CATEGORIES.put("Render", List.of("Mob Locator", "Tracers", "Brightness", "Ore Locator", "Freecam Preview"));
+        CATEGORIES.put("Render", List.of("Mob Locator", "Tracers", "Brightness", "Ore Locator", "Spectator Cam"));
         CATEGORIES.put("Movement", List.of("Toggle Sprint", "Keystrokes", "Sprint HUD"));
         CATEGORIES.put("Utility", List.of("CPS Counter", "FPS Counter", "Coordinates", "Armor HUD"));
         CATEGORIES.put("Configs", List.of("Default Red", "Dark Red"));
@@ -58,6 +80,7 @@ public final class BobikScreen extends Screen {
         for (List<String> names : CATEGORIES.values()) {
             for (String name : names) PROFILES.put(name, new Profile());
         }
+        PROFILES.get("Default Red").preview=true;
     }
 
     private static final class Profile {
@@ -80,6 +103,8 @@ public final class BobikScreen extends Screen {
         if (!hudRegistered) {
             HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("bobikuv_client", "hud"), (g, tick) -> renderHud(g));
             ClientTickEvents.END_CLIENT_TICK.register(BobikScreen::tickModules);
+            ServerTickEvents.END_SERVER_TICK.register(BobikScreen::serverModules);
+            ServerLifecycleEvents.SERVER_STOPPING.register(server -> { if (server instanceof IntegratedServer) restoreCamera(); });
             hudRegistered = true;
         }
     }
@@ -119,17 +144,53 @@ public final class BobikScreen extends Screen {
             PROFILES.get("Default Red").preview = !dark;
             return;
         }
+        if (name.equals("Reach")) reachRequested = value;
+        if (name.equals("Velocity")) velocityRequested = value;
+        if (name.equals("Spectator Cam")) cameraRequested = value;
         p.preview = value;
     }
 
+    private static void attribute(AttributeInstance attribute, Identifier id, double amount, boolean on) {
+        if (attribute == null) return;
+        if (on && !attribute.hasModifier(id)) attribute.addOrUpdateTransientModifier(new AttributeModifier(id, amount, AttributeModifier.Operation.ADD_VALUE));
+        if (!on && attribute.hasModifier(id)) attribute.removeModifier(id);
+    }
+    private static void restoreCamera() {
+        if (cameraPlayer == null) return;
+        cameraPlayer.teleportTo(cameraLevel, cameraX, cameraY, cameraZ, Set.of(), cameraYaw, cameraPitch, false);
+        cameraPlayer.setGameMode(cameraMode);
+        cameraPlayer = null; cameraLevel = null; cameraMode = null;
+    }
+    private static void serverModules(MinecraftServer server) {
+        if (!(server instanceof IntegratedServer integrated)) return;
+        boolean privateWorld = !integrated.isPublished();
+        for (ServerPlayer p : server.getPlayerList().getPlayers()) {
+            attribute(p.getAttribute(Attributes.ENTITY_INTERACTION_RANGE), REACH_ID, 1.5, privateWorld && reachRequested);
+            attribute(p.getAttribute(Attributes.KNOCKBACK_RESISTANCE), VELOCITY_ID, 1.0, privateWorld && velocityRequested);
+        }
+        if ((!privateWorld || !cameraRequested) && cameraPlayer != null) restoreCamera();
+        if (privateWorld && cameraRequested && cameraPlayer == null && server.getPlayerList().getPlayers().size() == 1) {
+            ServerPlayer p = server.getPlayerList().getPlayers().getFirst();
+            cameraPlayer=p; cameraMode=p.gameMode(); cameraLevel=p.level();
+            cameraX=p.getX(); cameraY=p.getY(); cameraZ=p.getZ(); cameraYaw=p.getYRot(); cameraPitch=p.getXRot();
+            p.setGameMode(GameType.SPECTATOR);
+        }
+    }
     private static boolean solo(Minecraft mc) { return mc.getSingleplayerServer() != null && !mc.getSingleplayerServer().isPublished(); }
     private static String xyz(BlockPos p) { return p.getX() + " " + p.getY() + " " + p.getZ(); }
     private static void tickModules(Minecraft mc) {
         if (mc.level != lastWorld) { lastWorld = mc.level; visited.clear(); scanTicks = 0; attackTicks = 0; chestPos = spawnerPos = orePos = mobInfo = "-"; chests = spawners = ores = 0; }
-        if (mc.level == null || mc.player == null) return;
+        if (mc.level == null || mc.player == null) { reachRequested=false; velocityRequested=false; cameraRequested=false; for (String name : SOLO_ONLY) PROFILES.get(name).preview=false; return; }
         if (enabled("Chunk Notes")) { int cx=mc.player.blockPosition().getX()>>4, cz=mc.player.blockPosition().getZ()>>4; visited.add(((long)cx<<32)^(cz&0xFFFFFFFFL)); }
-        if (!solo(mc)) { for (String name : SOLO_ONLY) PROFILES.get(name).preview = false; return; }
+        if (!solo(mc)) { reachRequested=false; velocityRequested=false; cameraRequested=false; for (String name : SOLO_ONLY) PROFILES.get(name).preview = false; return; }
         if (mc.screen != null || mc.gameMode == null || mc.player.isSpectator()) return;
+        if (anchorCooldown > 0) anchorCooldown--;
+        if (enabled("Anchor Trigger") && anchorCooldown == 0 && mc.options.keyAttack.isDown() && mc.hitResult instanceof BlockHitResult hit) {
+            var state=mc.level.getBlockState(hit.getBlockPos());
+            if (state.is(Blocks.RESPAWN_ANCHOR) && state.getValue(RespawnAnchorBlock.CHARGE)>0 && mc.level.dimension()!=net.minecraft.world.level.Level.NETHER) {
+                mc.gameMode.useItemOn(mc.player, InteractionHand.MAIN_HAND, hit); anchorCooldown=10;
+            }
+        }
         Entity nearest=null, crystal=null; double best=9.0, crystalBest=9.0;
         if (enabled("KillAura") || enabled("AimAssist") || enabled("Crystal Aura") || enabled("Mob Locator")) {
             double locatorBest=1024.0; mobInfo="None nearby";
@@ -180,6 +241,24 @@ public final class BobikScreen extends Screen {
         g.drawCenteredString(mc.font, name, x + 10, y + 5, WHITE);
     }
 
+    private static void radarLine(GuiGraphics g,int x0,int y0,int x1,int y1,int color) {
+        int dx=Math.abs(x1-x0), dy=Math.abs(y1-y0), sx=x0<x1?1:-1, sy=y0<y1?1:-1, err=dx-dy;
+        while(true){ g.fill(x0,y0,x0+1,y0+1,color); if(x0==x1&&y0==y1)break; int e=err*2; if(e>-dy){err-=dy;x0+=sx;}if(e<dx){err+=dx;y0+=sy;} }
+    }
+    private static void radar(GuiGraphics g,Minecraft mc) {
+        int cx=g.guiWidth()-47,cy=53; rounded(g,cx-41,cy-41,82,82,7,0xCC21171C);
+        radarLine(g,cx,cy-39,cx,cy+39,0x555F4A55); radarLine(g,cx-39,cy,cx+39,cy,0x555F4A55);
+        double angle=Math.toRadians(mc.player.getYRot()),sin=Math.sin(angle),cos=Math.cos(angle);
+        int count=0;
+        for(Entity e:mc.level.entitiesForRendering()) {
+            if(e==mc.player||!e.isAlive()||(!(e instanceof Player)&&!(e instanceof Monster))||mc.player.distanceToSqr(e)>1024||!mc.player.hasLineOfSight(e))continue;
+            double dx=e.getX()-mc.player.getX(),dz=e.getZ()-mc.player.getZ();
+            int px=cx+(int)((dx*cos+dz*sin)*1.1),py=cy-(int)((dz*cos-dx*sin)*1.1);
+            radarLine(g,cx,cy,px,py,e instanceof Player?RED:0xFFFFB766);g.fill(px-1,py-1,px+2,py+2,WHITE);
+            if(++count>=24)break;
+        }
+        g.fill(cx-1,cy-1,cx+2,cy+2,WHITE);
+    }
     private static void renderHud(GuiGraphics g) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null || mc.level == null || mc.options.hideGui || mc.screen != null) {
@@ -212,6 +291,17 @@ public final class BobikScreen extends Screen {
             if (enabled("Sus Chunk")) y=hudLine(g,mc,y,"Nearby storage density: "+chests);
             if (enabled("Mob Locator")) y=hudLine(g,mc,y,"Mob: "+mobInfo);
         }
+        if (enabled("Player Markers")) {
+            int shown=0;
+            for (Entity e : mc.level.entitiesForRendering()) {
+                if (e instanceof Player && e!=mc.player && e.isAlive() && !e.isInvisible() && mc.player.distanceToSqr(e)<=1024 && mc.player.hasLineOfSight(e)) {
+                    y=hudLine(g,mc,y,e.getName().getString()+" | "+(int)Math.sqrt(mc.player.distanceToSqr(e))+"m"); if(++shown==3)break;
+                }
+            }
+            if(shown==0)y=hudLine(g,mc,y,"No visible players nearby");
+        }
+        if (enabled("Tracers")) radar(g,mc);
+        if (solo(mc) && enabled("Spectator Cam")) y=hudLine(g,mc,y,"Spectator cam - turn off to return");
         if (enabled("Keystrokes")) {
             key(g, mc, 28, y, "W", mc.options.keyUp.isDown());
             key(g, mc, 6, y + 20, "A", mc.options.keyLeft.isDown());
