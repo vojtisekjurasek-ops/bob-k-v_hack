@@ -182,8 +182,16 @@ public final class BobikScreen extends Screen {
         }
     }
     private static boolean solo(Minecraft mc) { return mc.getSingleplayerServer() != null; }
+    // 2b2t permits client modifications; its server protections still apply.
+    private static boolean is2b2t(Minecraft mc) {
+        var server = mc.getCurrentServer();
+        if (server == null || server.ip == null) return false;
+        String address = server.ip.trim().toLowerCase(Locale.ROOT);
+        return address.equals("2b2t.org") || address.equals("2b2t.org:25565");
+    }
     private static boolean trainingAllowed(Minecraft mc) {
-        return solo(mc) || (mc.player != null && mc.player.permissions().hasPermission(Permissions.COMMANDS_OWNER));
+        return solo(mc) || (mc.player != null && mc.level != null &&
+            (mc.player.permissions().hasPermission(Permissions.COMMANDS_OWNER) || is2b2t(mc)));
     }
     private static boolean canUse(String name, Minecraft mc) {
         if (HOST_ONLY.contains(name)) return solo(mc);
@@ -465,7 +473,7 @@ public final class BobikScreen extends Screen {
             int starX = switchX - 18;
             g.drawString(font, p.favorite ? "★" : "☆", starX + 3, cy + (rh - 9) / 2, p.favorite ? RED : MUTED);
             label(g, name, left, cy + (rh - 9) / 2, starX - left - 5 - (p.showStatus && rw >= 260 ? 28 : 0), WHITE);
-            if (!canUse(name, Minecraft.getInstance())) label(g, HOST_ONLY.contains(name) ? "Host" : "OP", switchX, cy + (rh - 9) / 2, 25, MUTED);
+            if (!canUse(name, Minecraft.getInstance())) label(g, HOST_ONLY.contains(name) ? "Host" : "Auth", switchX, cy + (rh - 9) / 2, 25, MUTED);
             else if (!AVAILABLE.contains(name)) label(g, "N/A", switchX, cy + (rh - 9) / 2, 25, MUTED);
             else rounded(g, switchX, cy + (rh - 10) / 2, 23, 10, 5, p.preview ? RED : 0xFF61515A);
             if (AVAILABLE.contains(name) && canUse(name, Minecraft.getInstance())) rounded(g, switchX + (p.preview ? 14 : 2), cy + (rh - 8) / 2, 7, 7, 4, WHITE);
@@ -492,7 +500,7 @@ public final class BobikScreen extends Screen {
         settingRow(g, "State label", p.showStatus ? "ON" : "OFF", top + step * 2, mx, my);
         settingRow(g, "Card style", p.compact ? "Compact" : "Icon", top + step * 3, mx, my);
         settingRow(g, "Reset appearance", "Reset", top + step * 4, mx, my);
-        label(g, HOST_ONLY.contains(settings) ? "Own world / LAN host only" : SOLO_ONLY.contains(settings) ? "Own world or server owner only" : AVAILABLE.contains(settings) ? "Changes apply immediately" : "Not implemented in this build", rx, y + h - 15, rw, MUTED);
+        label(g, HOST_ONLY.contains(settings) ? "Own world / LAN host only" : SOLO_ONLY.contains(settings) ? "Own world, server owner, or 2b2t" : AVAILABLE.contains(settings) ? "Changes apply immediately" : "Not implemented in this build", rx, y + h - 15, rw, MUTED);
     }
 
     @Override
