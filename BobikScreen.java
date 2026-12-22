@@ -51,6 +51,7 @@ public final class BobikScreen extends Screen {
     private static final Map<String, Profile> PROFILES = new LinkedHashMap<>();
     private static final Set<String> AVAILABLE = Set.of("FPS Counter", "CPS Counter", "Coordinates", "Armor HUD", "Keystrokes", "Sprint HUD", "Toggle Sprint", "Brightness", "Server Info", "Session HUD", "KillAura", "AutoClicker", "AimAssist", "Crystal Aura", "Chest Locator", "Spawner Locator", "Ore Locator", "Base Finder", "Chunk Notes", "Sus Chunk", "Mob Locator", "Default Red", "Dark Red", "Reach", "Velocity", "Anchor Trigger", "Player Markers", "Tracers", "Spectator Cam");
     private static volatile boolean reachRequested, velocityRequested, cameraRequested;
+    private static volatile java.util.UUID hostId;
     private static final Identifier REACH_ID = Identifier.fromNamespaceAndPath("bobikuv_client", "reach");
     private static final Identifier VELOCITY_ID = Identifier.fromNamespaceAndPath("bobikuv_client", "velocity");
     private static ServerPlayer cameraPlayer;
@@ -162,27 +163,30 @@ public final class BobikScreen extends Screen {
         cameraPlayer = null; cameraLevel = null; cameraMode = null;
     }
     private static void serverModules(MinecraftServer server) {
-        if (!(server instanceof IntegratedServer integrated)) return;
-        boolean privateWorld = !integrated.isPublished();
+        if (!(server instanceof IntegratedServer)) return;
+        java.util.UUID owner = hostId;
+        ServerPlayer host = owner == null ? null : server.getPlayerList().getPlayer(owner);
         for (ServerPlayer p : server.getPlayerList().getPlayers()) {
-            attribute(p.getAttribute(Attributes.ENTITY_INTERACTION_RANGE), REACH_ID, 1.5, privateWorld && reachRequested);
-            attribute(p.getAttribute(Attributes.KNOCKBACK_RESISTANCE), VELOCITY_ID, 1.0, privateWorld && velocityRequested);
+            boolean isHost = p == host;
+            attribute(p.getAttribute(Attributes.ENTITY_INTERACTION_RANGE), REACH_ID, 1.5, isHost && reachRequested);
+            attribute(p.getAttribute(Attributes.KNOCKBACK_RESISTANCE), VELOCITY_ID, 1.0, isHost && velocityRequested);
         }
-        if ((!privateWorld || !cameraRequested) && cameraPlayer != null) restoreCamera();
-        if (privateWorld && cameraRequested && cameraPlayer == null && server.getPlayerList().getPlayers().size() == 1) {
-            ServerPlayer p = server.getPlayerList().getPlayers().getFirst();
+        if ((!cameraRequested || cameraPlayer != host) && cameraPlayer != null) restoreCamera();
+        if (cameraRequested && cameraPlayer == null && host != null) {
+            ServerPlayer p = host;
             cameraPlayer=p; cameraMode=p.gameMode(); cameraLevel=p.level();
             cameraX=p.getX(); cameraY=p.getY(); cameraZ=p.getZ(); cameraYaw=p.getYRot(); cameraPitch=p.getXRot();
             p.setGameMode(GameType.SPECTATOR);
         }
     }
-    private static boolean solo(Minecraft mc) { return mc.getSingleplayerServer() != null && !mc.getSingleplayerServer().isPublished(); }
+    private static boolean solo(Minecraft mc) { return mc.getSingleplayerServer() != null; }
     private static String xyz(BlockPos p) { return p.getX() + " " + p.getY() + " " + p.getZ(); }
     private static void tickModules(Minecraft mc) {
         if (mc.level != lastWorld) { lastWorld = mc.level; visited.clear(); scanTicks = 0; attackTicks = 0; chestPos = spawnerPos = orePos = mobInfo = "-"; chests = spawners = ores = 0; }
-        if (mc.level == null || mc.player == null) { reachRequested=false; velocityRequested=false; cameraRequested=false; for (String name : SOLO_ONLY) PROFILES.get(name).preview=false; return; }
+        if (mc.level == null || mc.player == null) { hostId=null; reachRequested=false; velocityRequested=false; cameraRequested=false; for (String name : SOLO_ONLY) PROFILES.get(name).preview=false; return; }
         if (enabled("Chunk Notes")) { int cx=mc.player.blockPosition().getX()>>4, cz=mc.player.blockPosition().getZ()>>4; visited.add(((long)cx<<32)^(cz&0xFFFFFFFFL)); }
-        if (!solo(mc)) { reachRequested=false; velocityRequested=false; cameraRequested=false; for (String name : SOLO_ONLY) PROFILES.get(name).preview = false; return; }
+        if (!solo(mc)) { hostId=null; reachRequested=false; velocityRequested=false; cameraRequested=false; for (String name : SOLO_ONLY) PROFILES.get(name).preview = false; return; }
+        hostId=mc.player.getUUID();
         if (mc.screen != null || mc.gameMode == null || mc.player.isSpectator()) return;
         if (anchorCooldown > 0) anchorCooldown--;
         if (enabled("Anchor Trigger") && anchorCooldown == 0 && mc.options.keyAttack.isDown() && mc.hitResult instanceof BlockHitResult hit) {
@@ -281,7 +285,7 @@ public final class BobikScreen extends Screen {
         if (enabled("Coordinates")) y = hudLine(g, mc, y, String.format(Locale.ROOT, "XYZ: %.0f %.0f %.0f", mc.player.getX(), mc.player.getY(), mc.player.getZ()));
         if (enabled("Armor HUD")) y = hudLine(g, mc, y, "Armor: " + mc.player.getArmorValue());
         if (enabled("Sprint HUD")) y = hudLine(g, mc, y, mc.player.isSprinting() ? "Sprinting" : "Not sprinting");
-        if (enabled("Server Info")) y = hudLine(g, mc, y, mc.getCurrentServer() == null ? "Singleplayer" : "Server: " + mc.getCurrentServer().name);
+        if (enabled("Server Info")) y = hudLine(g, mc, y, mc.getSingleplayerServer() != null ? (mc.getSingleplayerServer().isPublished() ? "LAN host" : "Singleplayer") : (mc.getCurrentServer() == null ? "Multiplayer" : "Server: " + mc.getCurrentServer().name));
         if (enabled("Chunk Notes")) y=hudLine(g,mc,y,"Visited chunks: "+visited.size());
         if (solo(mc)) {
             if (enabled("Chest Locator")) y=hudLine(g,mc,y,"Storage: "+chestPos);
@@ -451,7 +455,7 @@ public final class BobikScreen extends Screen {
             int starX = switchX - 18;
             g.drawString(font, p.favorite ? "★" : "☆", starX + 3, cy + (rh - 9) / 2, p.favorite ? RED : MUTED);
             label(g, name, left, cy + (rh - 9) / 2, starX - left - 5 - (p.showStatus && rw >= 260 ? 28 : 0), WHITE);
-            if (SOLO_ONLY.contains(name) && !solo(Minecraft.getInstance())) label(g, "Solo", switchX, cy + (rh - 9) / 2, 25, MUTED);
+            if (SOLO_ONLY.contains(name) && !solo(Minecraft.getInstance())) label(g, "Host", switchX, cy + (rh - 9) / 2, 25, MUTED);
             else if (!AVAILABLE.contains(name)) label(g, "N/A", switchX, cy + (rh - 9) / 2, 25, MUTED);
             else rounded(g, switchX, cy + (rh - 10) / 2, 23, 10, 5, p.preview ? RED : 0xFF61515A);
             if (AVAILABLE.contains(name) && (!SOLO_ONLY.contains(name) || solo(Minecraft.getInstance()))) rounded(g, switchX + (p.preview ? 14 : 2), cy + (rh - 8) / 2, 7, 7, 4, WHITE);
@@ -478,7 +482,7 @@ public final class BobikScreen extends Screen {
         settingRow(g, "State label", p.showStatus ? "ON" : "OFF", top + step * 2, mx, my);
         settingRow(g, "Card style", p.compact ? "Compact" : "Icon", top + step * 3, mx, my);
         settingRow(g, "Reset appearance", "Reset", top + step * 4, mx, my);
-        label(g, SOLO_ONLY.contains(settings) ? "Private singleplayer only" : AVAILABLE.contains(settings) ? "Changes apply immediately" : "Not implemented in this build", rx, y + h - 15, rw, MUTED);
+        label(g, SOLO_ONLY.contains(settings) ? "Own world / LAN host only" : AVAILABLE.contains(settings) ? "Changes apply immediately" : "Not implemented in this build", rx, y + h - 15, rw, MUTED);
     }
 
     @Override
